@@ -1,0 +1,19 @@
+sudo apt-get update && sudo apt-get install apache2-utils -y
+
+
+
+Create the password file and first user (mlflowuser):
+htpasswd -c ./nginx/.htpasswd mlflowuser
+
+
+It will ask you for a password (e.g. supersecret123).
+
+-c creates the file; don’t use -c when adding more users later.
+
+Now you’ll have a file at ./nginx/.htpasswd with hashed credentials.
+
+
+
+
+
+ 

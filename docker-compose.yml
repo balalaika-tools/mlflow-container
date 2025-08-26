@@ -1,0 +1,101 @@
+services:
+  # ---------------------------
+  # PostgreSQL database backend for MLflow
+  # Stores tracking metadata (experiments, runs, params, metrics)
+  # ---------------------------
+  postgres:
+    image: postgres:latest
+    container_name: postgres
+    restart: always
+    ports:
+      - "6968:5432"
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+
+  # ---------------------------
+  # MinIO server (S3-compatible object storage)
+  # Used by MLflow to store artifacts
+  # ---------------------------
+  minio:
+    image: quay.io/minio/minio
+    container_name: minio
+    restart: always
+    ports:
+      - "9000:9000"   # API endpoint
+      - "9001:9001"   # Console UI
+    environment:
+      - MINIO_ROOT_USER=${MINIO_ACCESS_KEY}
+      - MINIO_ROOT_PASSWORD=${MINIO_SECRET_ACCESS_KEY}
+      - MINIO_STORAGE_USE_HTTPS=false
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+
+  # ---------------------------
+  # One-time setup job for MinIO
+  # Creates the mlflow bucket if it doesn’t exist
+  # ---------------------------
+  minio-setup:
+    image: quay.io/minio/mc
+    depends_on:
+      - minio
+    volumes:
+      - ./minio/create-bucket.sh:/create-bucket.sh
+    entrypoint: /bin/sh
+    command: -c "chmod +x /create-bucket.sh && /create-bucket.sh"
+    environment:
+      - MINIO_ROOT_USER=${MINIO_ACCESS_KEY}
+      - MINIO_ROOT_PASSWORD=${MINIO_SECRET_ACCESS_KEY}
+
+  # ---------------------------
+  # MLflow tracking server
+  # Uses Postgres as backend and MinIO for artifact storage
+  # Exposed locally on 127.0.0.1:5000 (behind Nginx)
+  # ---------------------------
+  mlflow:
+    build: ./mlflow
+    container_name: mlflow_server
+    restart: always
+    environment:
+      - AWS_ACCESS_KEY_ID=${MINIO_ACCESS_KEY}
+      - AWS_SECRET_ACCESS_KEY=${MINIO_SECRET_ACCESS_KEY}
+      - MLFLOW_S3_ENDPOINT_URL=http://minio:9000
+      - MLFLOW_S3_IGNORE_TLS=true
+    command: >
+      mlflow server
+      --backend-store-uri postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/${POSTGRES_DB}
+      --host 0.0.0.0
+      --serve-artifacts
+      --artifacts-destination s3://mlflow
+    depends_on:
+      - postgres
+      - minio-setup
+    ports:
+      - "127.0.0.1:5000:5000"
+  # ---------------------------
+  # Nginx reverse proxy
+  # Adds authentication and makes MLflow accessible on port 6969
+  # ---------------------------
+  nginx:
+    image: nginx:alpine
+    container_name: mlflow_proxy
+    restart: always
+    volumes:
+      - ./nginx/enginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/.htpasswd:/etc/nginx/.htpasswd:ro
+    ports:
+      - "6969:80"
+    depends_on:
+      - mlflow
+
+# ---------------------------
+# Persistent volumes for data storage
+# ---------------------------
+volumes:
+  postgres_data:
+  minio_data:
